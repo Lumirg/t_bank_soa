@@ -1,0 +1,6 @@
+.git
+generated
+**/__pycache__
+**/*.pyc
+**/*.md
+**/*.log

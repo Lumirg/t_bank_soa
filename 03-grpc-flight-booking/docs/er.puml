@@ -1,0 +1,88 @@
+@startuml er-flight-booking
+hide circle
+skinparam linetype ortho
+title ER — Flight Booking, 3NF
+
+entity "airlines" as airlines {
+  * id : UUID <<PK>>
+  --
+  * iata_code : CHAR(2) <<UQ>>
+  * name : VARCHAR
+}
+
+entity "airports" as airports {
+  * iata_code : CHAR(3) <<PK>>
+  --
+  * name : VARCHAR
+  * city : VARCHAR
+}
+
+entity "flights" as flights {
+  * id : UUID <<PK>>
+  --
+  * flight_number : VARCHAR
+  * airline_id : UUID <<FK>>
+  * origin : CHAR(3) <<FK>>
+  * destination : CHAR(3) <<FK>>
+  * departure_time : TIMESTAMPTZ
+  * arrival_time : TIMESTAMPTZ
+  departure_date : DATE <<generated>>
+  * total_seats : INT > 0
+  * available_seats : INT >= 0
+  * price : DECIMAL > 0
+  * status : ENUM
+  --
+  unique(flight_number, departure_date)
+}
+
+entity "seat_reservations" as reservations {
+  * id : UUID <<PK>>
+  --
+  * flight_id : UUID <<FK>>
+  * booking_id : UUID <<UQ>>
+  * seat_count : INT > 0
+  * status : ENUM
+  * created_at : TIMESTAMPTZ
+  * updated_at : TIMESTAMPTZ
+}
+
+entity "passengers" as passengers {
+  * id : UUID <<PK>>
+  --
+  * email : VARCHAR <<UQ>>
+  * name : VARCHAR
+}
+
+entity "bookings" as bookings {
+  * id : UUID <<PK>>
+  --
+  * user_id : UUID
+  * flight_id : UUID
+  * passenger_id : UUID <<FK>>
+  * seat_count : INT > 0
+  * unit_price : DECIMAL > 0
+  * total_price : DECIMAL > 0
+  * status : ENUM
+  * created_at : TIMESTAMPTZ
+  * updated_at : TIMESTAMPTZ
+}
+
+airlines ||--o{ flights
+airports ||--o{ flights
+flights ||--o{ reservations
+passengers ||--o{ bookings
+
+note right of flights
+  Flight Service.
+  available_seats <= total_seats
+  origin <> destination
+  arrival_time > departure_time
+end note
+
+note right of bookings
+  Booking Service.
+  flight_id — ссылка на другой сервис, без FK.
+  total_price = unit_price * seat_count
+end note
+
+@enduml

@@ -1,0 +1,154 @@
+services:
+  postgres-flight:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: flights
+      POSTGRES_USER: flights
+      POSTGRES_PASSWORD: flights
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flights -d flights"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres-booking:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bookings
+      POSTGRES_USER: bookings
+      POSTGRES_PASSWORD: bookings
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bookings -d bookings"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  flyway-flight:
+    image: flyway/flyway:10.22.0
+    command: -connectRetries=20 migrate
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres-flight:5432/flights
+      FLYWAY_USER: flights
+      FLYWAY_PASSWORD: flights
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      - ./flight-service/src/main/resources/db/migration:/flyway/sql:ro
+    depends_on:
+      postgres-flight:
+        condition: service_healthy
+
+  flyway-booking:
+    image: flyway/flyway:10.22.0
+    command: -connectRetries=20 migrate
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres-booking:5432/bookings
+      FLYWAY_USER: bookings
+      FLYWAY_PASSWORD: bookings
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      - ./booking-service/src/main/resources/db/migration:/flyway/sql:ro
+    depends_on:
+      postgres-booking:
+        condition: service_healthy
+
+  redis-master:
+    image: redis:7.4-alpine
+    command: redis-server --port 6379
+    ports:
+      - "6381:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-replica:
+    image: redis:7.4-alpine
+    command: redis-server --port 6379 --replicaof redis-master 6379
+    ports:
+      - "6382:6379"
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-sentinel:
+    image: redis:7.4-alpine
+    command: sh -c "cp /sentinel/sentinel.conf /tmp/sentinel.conf && redis-sentinel /tmp/sentinel.conf"
+    ports:
+      - "26379:26379"
+    volumes:
+      - ./redis/sentinel.conf:/sentinel/sentinel.conf:ro
+    depends_on:
+      redis-master:
+        condition: service_healthy
+      redis-replica:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  flight-service:
+    build:
+      context: .
+      dockerfile: flight-service/Dockerfile
+    ports:
+      - "50051:50051"
+      - "8082:8082"
+    environment:
+      DATABASE_URL: postgresql://flights:flights@postgres-flight:5432/flights
+      REDIS_SENTINEL_HOSTS: redis-sentinel:26379
+      REDIS_MASTER_NAME: mymaster
+      CACHE_TTL_SECONDS: "600"
+      FLIGHT_API_KEY: flight-service-api-key
+      GRPC_PORT: "50051"
+      HEALTH_PORT: "8082"
+    depends_on:
+      flyway-flight:
+        condition: service_completed_successfully
+      redis-sentinel:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8082/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+  booking-service:
+    build:
+      context: .
+      dockerfile: booking-service/Dockerfile
+    ports:
+      - "8081:8081"
+    environment:
+      DATABASE_URL: postgresql://bookings:bookings@postgres-booking:5432/bookings
+      FLIGHT_GRPC_TARGET: flight-service:50051
+      FLIGHT_API_KEY: flight-service-api-key
+      GRPC_TIMEOUT_SECONDS: "3"
+      GRPC_RETRY_MAX_ATTEMPTS: "3"
+      GRPC_RETRY_INITIAL_BACKOFF_MS: "100"
+      CB_FAILURE_THRESHOLD: "5"
+      CB_OPEN_SECONDS: "15"
+      CB_WINDOW_SECONDS: "60"
+    depends_on:
+      flyway-booking:
+        condition: service_completed_successfully
+      flight-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
