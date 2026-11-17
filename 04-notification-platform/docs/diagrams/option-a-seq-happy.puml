@@ -1,0 +1,48 @@
+@startuml option-a-seq-happy
+title Вариант A — основной сценарий: push доставлен с первой попытки
+autonumber
+
+participant "Карточный\nпроцессинг" as prod
+participant "Ingest API" as ingest
+queue "Kafka" as kafka
+participant "Router" as router
+participant "Preference &\nContact" as pref
+database "State Store\n(Redis)" as redis
+participant "Push Gateway" as pgw
+participant "APNs / FCM" as apns
+participant "Мобильное\nприложение" as app
+participant "Receipt API" as rapi
+participant "Receipt\nHandler" as rh
+participant "Delay &\nFailover" as delay
+
+prod -> ingest : Send(producer, event_id, user_id,\nTRANSACTIONAL, template, params)
+ingest -> kafka : produce notif.tx.requested, acks=all
+ingest --> prod : 202 Accepted {notification_id}
+
+kafka -> router : poll
+router -> redis : SET idem:{id} NX EX 172800
+redis --> router : OK (не дубль)
+router -> pref : GetDeliveryProfile(user_id)
+pref --> router : primary=push
+router -> redis : HSET st:{id} state=AWAIT_PUSH_ACK step=1
+router -> kafka : channel.push {id, attempt #1}
+router -> kafka : notif.tx.delay.10s {id, expected=AWAIT_PUSH_ACK}
+router -> kafka : commit offset
+
+kafka -> pgw : poll
+pgw -> apns : send(token, payload)
+apns --> pgw : 200 OK
+apns -> app : push
+app -> rapi : POST /v1/notifications/{id}/ack
+rapi -> kafka : delivery.receipts PUSH_DELIVERED
+kafka -> rh : poll
+rh -> redis : EVAL cas(st:{id}, AWAIT_*, DELIVERED)
+redis --> rh : 1 (переход выполнен)
+
+== t = 10 с ==
+kafka -> delay : poll notif.tx.delay.10s
+delay -> delay : сообщение созрело\n(иначе pause партиции до срока)
+delay -> redis : EVAL cas(st:{id}, AWAIT_PUSH_ACK, AWAIT_SMS_DLR)
+redis --> delay : 0 (уже DELIVERED)
+delay -> kafka : commit offset, failover не нужен
+@enduml

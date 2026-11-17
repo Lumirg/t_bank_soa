@@ -1,0 +1,60 @@
+@startuml option-b-c4-container
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_TOP_DOWN()
+title Вариант B — оркестратор доставки с состоянием в PostgreSQL (выбран)
+
+Person(client, "Клиент банка", "Получает push, SMS, email")
+System_Ext(producers, "Продуктовые системы", "Карточный процессинг, переводы, кредитный конвейер")
+Container_Ext(app, "Мобильное приложение банка", "iOS / Android + SDK уведомлений", "Показывает push, отправляет ack о получении, показывает ленту уведомлений")
+
+System_Ext(pushp, "Push-провайдеры", "APNs, FCM, RuStore Push")
+System_Ext(smsp, "SMS-агрегаторы A и B", "Два независимых договора, HTTP API, DLR-колбэки")
+System_Ext(esp, "Email-провайдер", "SMTP relay")
+
+System_Boundary(np, "Notification Platform: подсистема гарантированной доставки") {
+    Container(ingest, "Ingest API", "Go, gRPC", "Единая точка приёма: валидация, авторизация продюсера, notification_id из event_id")
+    ContainerQueue(kafka, "Kafka", "Apache Kafka 3.7, RF=3, min.insync=2", "notif.tx.requested, channel.push / sms / email, delivery.receipts, delivery.events")
+    Container(orch, "Delivery Orchestrator", "Go", "Конечный автомат доставки: выбор канала, переходы по квитанциям, failover по дедлайнам")
+    ContainerDb(ddb, "Delivery DB", "PostgreSQL 16, Patroni, синхронная реплика в другой AZ", "Уведомления, попытки, дедлайны, outbox")
+    Container(relay, "Outbox Relay", "Debezium, Kafka Connect", "Читает outbox из WAL и публикует команды отправки")
+    Container(pref, "Preference & Contact Service", "Go, PostgreSQL + Redis", "Настройки, предпочтительный канал, телефон, email, push-токены")
+    Container(pushgw, "Push Gateway", "Go", "Отправка в APNs / FCM / RuStore, ретраи, отзыв невалидных токенов")
+    Container(smsgw, "SMS Gateway", "Go", "Маршрутизация между агрегаторами, circuit breaker, rate limit")
+    Container(emailgw, "Email Gateway", "Go", "Отправка писем, обработка bounce")
+    Container(receipt, "Receipt API", "Go, HTTPS", "Ack из приложения, DLR от SMS-агрегаторов")
+    Container(inbox, "Inbox Service", "Go, PostgreSQL", "Лента уведомлений в приложении, не зависит от каналов")
+    Container(obs, "Observability", "OpenTelemetry, Prometheus, Grafana, ClickHouse", "Метрики, трейсы, журнал статусов, алерты")
+}
+
+Rel_D(producers, ingest, "Запрос уведомления с event_id", "gRPC")
+Rel_D(ingest, kafka, "notif.tx.requested", "Kafka, acks=all")
+Rel_D(kafka, orch, "Запросы и квитанции", "Kafka")
+Rel_D(orch, pref, "Настройки и контакты", "gRPC")
+Rel_D(orch, ddb, "Переход состояния + outbox одной транзакцией; опрос дедлайнов", "SQL")
+Rel_R(orch, inbox, "Запись в ленту", "gRPC")
+Rel_U(ddb, relay, "Изменения outbox", "Logical replication")
+Rel_U(relay, kafka, "channel.push / sms / email", "Kafka")
+
+Rel_D(kafka, pushgw, "Команды push", "Kafka")
+Rel_D(kafka, smsgw, "Команды SMS", "Kafka")
+Rel_D(kafka, emailgw, "Команды email", "Kafka")
+Rel_D(pushgw, pushp, "Отправка", "HTTP/2")
+Rel_D(smsgw, smsp, "Отправка", "HTTPS")
+Rel_D(emailgw, esp, "Отправка", "SMTP")
+Rel_U(pushgw, kafka, "Результат вызова провайдера", "delivery.receipts")
+Rel_U(smsgw, kafka, "Результат вызова провайдера", "delivery.receipts")
+
+Rel_D(pushp, app, "Push")
+Rel_D(smsp, client, "SMS")
+Rel_D(esp, client, "Email")
+Rel_U(client, app, "Пользуется")
+Rel_U(app, receipt, "Ack получения push", "HTTPS")
+Rel_U(smsp, receipt, "DLR", "HTTPS webhook")
+Rel_U(receipt, kafka, "delivery.receipts", "Kafka")
+Rel_U(app, inbox, "Читает ленту", "HTTPS")
+
+Rel_R(orch, obs, "Метрики, трейсы, delivery.events")
+
+SHOW_LEGEND()
+@enduml

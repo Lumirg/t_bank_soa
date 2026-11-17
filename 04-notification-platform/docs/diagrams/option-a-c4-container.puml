@@ -1,0 +1,54 @@
+@startuml option-a-c4-container
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_TOP_DOWN()
+title Вариант A — хореография на Kafka с delay-топиками и состоянием в Redis
+
+Person(client, "Клиент банка", "Получает push, SMS, email")
+System_Ext(producers, "Продуктовые системы", "Карточный процессинг, переводы, кредитный конвейер")
+Container_Ext(app, "Мобильное приложение банка", "iOS / Android + SDK уведомлений", "Показывает push, отправляет ack о получении")
+
+System_Ext(pushp, "Push-провайдеры", "APNs, FCM, RuStore Push")
+System_Ext(smsp, "SMS-агрегаторы A и B", "HTTP API, DLR-колбэки")
+System_Ext(esp, "Email-провайдер", "SMTP relay")
+
+System_Boundary(np, "Notification Platform: подсистема гарантированной доставки") {
+    Container(ingest, "Ingest API", "Go, gRPC", "Приём запросов, валидация, notification_id из event_id")
+    ContainerQueue(kafka, "Kafka", "Apache Kafka 3.7, RF=3", "notif.tx.requested, channel.*, delivery.receipts, notif.tx.delay.10s, notif.tx.delay.90s")
+    Container(router, "Router", "Go", "Дедупликация, выбор первого канала, публикация команды и отложенной проверки")
+    Container(delay, "Delay & Failover Service", "Go", "Читает delay-топики, ждёт срок, при отсутствии подтверждения запускает следующий канал")
+    Container(rh, "Receipt Handler", "Go", "Применяет ack и DLR к состоянию")
+    ContainerDb(redis, "State Store", "Redis Cluster, AOF everysec, TTL 48 ч", "Текущее состояние уведомления, ключи идемпотентности")
+    Container(pref, "Preference & Contact Service", "Go, PostgreSQL + Redis", "Настройки и контакты")
+    Container(gw, "Channel Gateways", "Go", "Push / SMS / Email: ретраи, circuit breaker, rate limit")
+    Container(receipt, "Receipt API", "Go, HTTPS", "Ack из приложения, DLR от агрегаторов")
+    ContainerDb(ch, "Audit & Analytics", "ClickHouse через Kafka Connect", "Журнал всех событий доставки")
+}
+
+Rel_D(producers, ingest, "Запрос уведомления с event_id", "gRPC")
+Rel_D(ingest, kafka, "notif.tx.requested", "Kafka, acks=all")
+Rel_D(kafka, router, "Запросы", "Kafka")
+Rel_D(router, pref, "Настройки и контакты", "gRPC")
+Rel_D(router, redis, "SETNX ключа идемпотентности, начальное состояние", "RESP")
+Rel_U(router, kafka, "channel.* + notif.tx.delay.*", "Kafka")
+Rel_D(kafka, delay, "Отложенные проверки", "Kafka")
+Rel_D(delay, redis, "CAS состояния (Lua)", "RESP")
+Rel_U(delay, kafka, "Следующий канал + следующая проверка", "Kafka")
+Rel_D(kafka, rh, "delivery.receipts", "Kafka")
+Rel_D(rh, redis, "CAS в DELIVERED (Lua)", "RESP")
+Rel_D(kafka, gw, "Команды отправки", "Kafka")
+Rel_D(gw, pushp, "Push", "HTTP/2")
+Rel_D(gw, smsp, "SMS", "HTTPS")
+Rel_D(gw, esp, "Email", "SMTP")
+Rel_U(gw, kafka, "Результат вызова провайдера", "delivery.receipts")
+Rel_D(pushp, app, "Push")
+Rel_D(smsp, client, "SMS")
+Rel_D(esp, client, "Email")
+Rel_U(client, app, "Пользуется")
+Rel_U(app, receipt, "Ack получения", "HTTPS")
+Rel_U(smsp, receipt, "DLR", "HTTPS webhook")
+Rel_U(receipt, kafka, "delivery.receipts", "Kafka")
+Rel_R(kafka, ch, "Все топики", "Kafka Connect")
+
+SHOW_LEGEND()
+@enduml

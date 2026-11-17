@@ -1,0 +1,48 @@
+@startuml option-b-seq-happy
+title Вариант B — основной сценарий: push доставлен с первой попытки
+autonumber
+
+participant "Карточный\nпроцессинг" as prod
+participant "Ingest API" as ingest
+queue "Kafka" as kafka
+participant "Delivery\nOrchestrator" as orch
+participant "Preference &\nContact" as pref
+database "Delivery DB\n(PostgreSQL)" as db
+participant "Outbox Relay\n(Debezium)" as relay
+participant "Push Gateway" as pgw
+participant "APNs / FCM" as apns
+participant "Мобильное\nприложение" as app
+participant "Receipt API" as rapi
+
+prod -> ingest : Send(producer, event_id, event_time,\nuser_id, TRANSACTIONAL, template, params)
+ingest -> ingest : notification_id = uuidv5(producer:event_id)
+ingest -> kafka : produce notif.tx.requested\nkey=user_id, acks=all
+kafka --> ingest : ack (2 из 3 реплик)
+ingest --> prod : 202 Accepted {notification_id}
+note right of prod : t ≈ 15 мс. Продюсер больше\nне отвечает за доставку
+
+kafka -> orch : poll (батч)
+orch -> pref : GetDeliveryProfile(user_id)
+pref --> orch : primary=push, токен активен,\nтелефон, email
+orch -> db : BEGIN\nINSERT notification ON CONFLICT DO NOTHING\nINSERT attempt(#1, push)\nINSERT outbox(SendPush)\nstate=AWAIT_PUSH_ACK, deadline=now()+10s\nCOMMIT (синхронная реплика)
+orch -> kafka : commit offset
+orch -> orch : запись в Inbox (асинхронно)
+
+db -> relay : WAL: строка outbox
+relay -> kafka : produce channel.push key=notification_id
+kafka -> pgw : poll
+pgw -> apns : send(token, payload,\napns-collapse-id=notification_id)
+apns --> pgw : 200 OK
+pgw -> kafka : delivery.receipts PUSH_ACCEPTED(attempt #1)
+note right of pgw : t ≈ 0.3–0.7 с:\nпередано в канал
+
+apns -> app : push
+app -> rapi : POST /v1/notifications/{id}/ack\n{attempt_id, received_at}
+rapi -> kafka : delivery.receipts PUSH_DELIVERED
+rapi --> app : 204
+kafka -> orch : poll
+orch -> db : UPDATE notification SET state=DELIVERED,\ndelivered_channel='push', deadline=NULL\nWHERE id=? AND state IN (AWAIT_*)
+db --> orch : 1 row
+orch -> kafka : delivery.events DELIVERED (наблюдаемость)
+note over orch, db : t ≈ 1–3 с. Дедлайн снят,\nпланировщик эту строку больше не выберет
+@enduml

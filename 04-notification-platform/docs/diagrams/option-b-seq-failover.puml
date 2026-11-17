@@ -1,0 +1,55 @@
+@startuml option-b-seq-failover
+title Вариант B — failover: push без ack → SMS, отказ агрегатора A → агрегатор B
+autonumber
+
+participant "Delivery\nOrchestrator\n(планировщик)" as orch
+database "Delivery DB\n(PostgreSQL)" as db
+participant "Outbox Relay" as relay
+queue "Kafka" as kafka
+participant "Push Gateway" as pgw
+participant "SMS Gateway" as sgw
+participant "SMS-агрегатор A" as smsa
+participant "SMS-агрегатор B" as smsb
+participant "Receipt API" as rapi
+participant "Мобильное\nприложение" as app
+
+== Шаги 1–17 основного сценария: push принят APNs/FCM, устройство офлайн ==
+pgw -> kafka : delivery.receipts PUSH_ACCEPTED(attempt #1)
+note over app : ack не приходит:\nнет сети или уведомления\nотключены в ОС
+
+== t = 10 с: истёк дедлайн push ==
+loop каждые 200 мс
+  orch -> db : SELECT ... WHERE deadline <= now()\nAND state IN (AWAIT_*)\nORDER BY deadline LIMIT 500\nFOR UPDATE SKIP LOCKED
+end
+db --> orch : notification (AWAIT_PUSH_ACK)
+orch -> db : BEGIN\nUPDATE state=AWAIT_SMS_DLR, deadline=now()+90s\nWHERE id=? AND state=AWAIT_PUSH_ACK\nINSERT attempt(#2, sms)\nINSERT outbox(SendSms, idem_key=id:2)\nCOMMIT
+note right of db : Если ack успел раньше, UPDATE\nвернёт 0 строк и SMS не уйдёт
+orch -> kafka : delivery.events FAILOVER push→sms (reason=ack_timeout)
+
+db -> relay : WAL: строка outbox
+relay -> kafka : channel.sms key=notification_id
+kafka -> sgw : poll
+sgw -> sgw : SETNX attempt_id (повторная\nкоманда не отправит второе SMS)
+sgw -> smsa : POST /send {client_msg_id=id:2}
+smsa --> sgw : 503 / таймаут 2 с
+sgw -> sgw : circuit breaker A: +1 ошибка\n(≥20% за 30 с → open)
+sgw -> smsb : POST /send {client_msg_id=id:2}
+smsb --> sgw : 200 {provider_msg_id}
+sgw -> kafka : delivery.receipts SMS_ACCEPTED(provider=B)
+
+smsb -> rapi : DLR {provider_msg_id, DELIVERED}
+rapi -> kafka : delivery.receipts SMS_DELIVERED
+kafka -> orch : poll
+orch -> db : UPDATE state=DELIVERED, delivered_channel='sms'\nWHERE id=? AND state IN (AWAIT_*)
+orch -> kafka : delivery.events DELIVERED (sms, t≈18 с)
+
+== Поздний ack push (устройство вышло в сеть) ==
+app -> rapi : POST /v1/notifications/{id}/ack
+rapi -> kafka : delivery.receipts PUSH_DELIVERED
+kafka -> orch : poll
+orch -> db : UPDATE ... WHERE state IN (AWAIT_*) → 0 rows
+orch -> kafka : delivery.events LATE_ACK\n(метрика межканальных дублей)
+
+== Альтернатива: DLR не пришёл за 90 с или DLR=FAILED ==
+note over orch, db : Планировщик переводит в AWAIT_EMAIL (attempt #3).\nЧерез 5 мин без подтверждения: UNCONFIRMED + алерт.\nНи один канал не принял сообщение: FAILED + дежурный.
+@enduml

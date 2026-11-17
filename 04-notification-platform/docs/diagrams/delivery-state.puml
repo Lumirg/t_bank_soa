@@ -1,0 +1,37 @@
+@startuml delivery-state
+title Конечный автомат транзакционного уведомления (вариант B)
+
+[*] --> RECEIVED : notif.tx.requested\n(дубль по event_id отбрасывается)
+
+RECEIVED --> AWAIT_PUSH_ACK : primary=push\nи есть активный токен
+RECEIVED --> AWAIT_SMS_DLR : primary=sms\nили нет токена
+RECEIVED --> FAILED : нет ни одного контакта
+
+AWAIT_PUSH_ACK --> DELIVERED : ack из приложения
+AWAIT_PUSH_ACK --> AWAIT_SMS_DLR : дедлайн 10 с\nили провайдер отклонил\n(токен невалиден)
+
+AWAIT_SMS_DLR --> DELIVERED : DLR DELIVERED\nили поздний ack push
+AWAIT_SMS_DLR --> AWAIT_SMS_DLR : DLR FAILED / отказ агрегатора\n→ попытка через другого агрегатора\n(не более 2)
+AWAIT_SMS_DLR --> AWAIT_EMAIL : дедлайн 90 с\nили попытки SMS исчерпаны
+AWAIT_SMS_DLR --> UNCONFIRMED : нет email,\nпрошло 5 мин
+
+AWAIT_EMAIL --> DELIVERED : поздний ack / DLR
+AWAIT_EMAIL --> UNCONFIRMED : письмо принято,\nпрошло 5 мин
+AWAIT_EMAIL --> FAILED : ни один канал\nне принял сообщение
+
+UNCONFIRMED --> DELIVERED : поздняя квитанция\n(до 24 ч)
+
+DELIVERED --> [*]
+UNCONFIRMED --> [*]
+FAILED --> [*]
+
+note right of UNCONFIRMED
+  Хотя бы один провайдер принял сообщение,
+  подтверждения нет. Запись есть в Inbox.
+  Алерт, если доля > 0.1% за 15 мин.
+end note
+note right of FAILED
+  Ни один канал не принял сообщение.
+  Алерт дежурному на каждый случай.
+end note
+@enduml

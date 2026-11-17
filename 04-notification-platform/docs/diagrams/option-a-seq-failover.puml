@@ -1,0 +1,52 @@
+@startuml option-a-seq-failover
+title Вариант A — failover: push без ack → SMS, отказ агрегатора A → агрегатор B
+autonumber
+
+queue "Kafka" as kafka
+participant "Delay &\nFailover" as delay
+database "State Store\n(Redis)" as redis
+participant "SMS Gateway" as sgw
+participant "SMS-агрегатор A" as smsa
+participant "SMS-агрегатор B" as smsb
+participant "Receipt API" as rapi
+participant "Receipt\nHandler" as rh
+
+== Router отправил push и notif.tx.delay.10s, ack не пришёл ==
+kafka -> delay : poll notif.tx.delay.10s
+delay -> delay : ждёт до created_at + 10 с\n(pause / resume партиции)
+delay -> redis : EVAL cas(st:{id}, AWAIT_PUSH_ACK, AWAIT_SMS_DLR)
+redis --> delay : 1 (переход выполнен)
+delay -> kafka : channel.sms {id, attempt #2}
+delay -> kafka : notif.tx.delay.90s {id, expected=AWAIT_SMS_DLR}
+delay -> kafka : commit offset
+
+kafka -> sgw : poll
+sgw -> smsa : POST /send {client_msg_id=id:2}
+smsa --> sgw : 503
+sgw -> smsb : POST /send {client_msg_id=id:2}
+smsb --> sgw : 200 {provider_msg_id}
+sgw -> kafka : delivery.receipts SMS_ACCEPTED(provider=B)
+
+smsb -> rapi : DLR DELIVERED
+rapi -> kafka : delivery.receipts SMS_DELIVERED
+kafka -> rh : poll
+rh -> redis : EVAL cas(st:{id}, AWAIT_*, DELIVERED)
+redis --> rh : 1
+
+== Отказ, характерный для варианта A ==
+note over delay, redis
+  Мастер Redis упал после CAS (шаг 3), но до репликации:
+  новый мастер снова видит AWAIT_PUSH_ACK.
+  • Offset ещё не закоммичен: delay-сообщение обработается
+    повторно, CAS пройдёт ещё раз — второе SMS.
+  • Offset закоммичен: проверка через 90 с ждёт AWAIT_SMS_DLR
+    и ничего не делает — цепочка зависает без конечного
+    статуса, пока её не найдёт отдельная сверка.
+  • Потерян DELIVERED: через 90 с уйдёт лишний email.
+end note
+
+== t = 100 с ==
+kafka -> delay : poll notif.tx.delay.90s
+delay -> redis : EVAL cas(st:{id}, AWAIT_SMS_DLR, AWAIT_EMAIL)
+redis --> delay : 0 (уже DELIVERED)
+@enduml
