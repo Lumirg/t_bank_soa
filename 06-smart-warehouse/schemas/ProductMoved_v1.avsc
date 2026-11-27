@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "ProductMoved",
+  "namespace": "com.smartwarehouse.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "event_type", "type": "string", "default": "PRODUCT_MOVED"},
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "product_id", "type": "string"},
+    {"name": "from_zone_id", "type": "string"},
+    {"name": "to_zone_id", "type": "string"},
+    {"name": "quantity", "type": "int"}
+  ]
+}

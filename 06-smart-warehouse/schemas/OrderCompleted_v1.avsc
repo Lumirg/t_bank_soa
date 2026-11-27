@@ -1,0 +1,11 @@
+{
+  "type": "record",
+  "name": "OrderCompleted",
+  "namespace": "com.smartwarehouse.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "event_type", "type": "string", "default": "ORDER_COMPLETED"},
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "order_id", "type": "string"}
+  ]
+}

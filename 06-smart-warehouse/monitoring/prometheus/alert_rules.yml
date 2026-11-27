@@ -1,0 +1,33 @@
+groups:
+  - name: smart-warehouse-alerts
+    interval: 3s
+    rules:
+      - alert: HighConsumerLag
+        expr: sum(max by (partition) (consumer_lag{consumer_group="warehouse-state-consumer"})) > 5
+        for: 3s
+        labels:
+          severity: warning
+          service: consumer-service
+        annotations:
+          summary: "Высокий consumer lag группы warehouse-state-consumer"
+          description: "Суммарное отставание consumer-service превысило порог 5 сообщений (текущее значение: {{ $value }})."
+
+      - alert: ConsumerServiceDown
+        expr: up{job="consumer-service"} == 0
+        for: 5s
+        labels:
+          severity: critical
+          service: consumer-service
+        annotations:
+          summary: "Consumer Service недоступен"
+          description: "Prometheus не может опросить consumer-service:8080/metrics."
+
+      - alert: CassandraWriteErrors
+        expr: increase(cassandra_write_errors_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: critical
+          service: consumer-service
+        annotations:
+          summary: "Ошибки записи состояния в Cassandra"
+          description: "За последние 5 минут зафиксированы ошибки записи в Cassandra ({{ $value }})."

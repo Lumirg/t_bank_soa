@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "ProductReleased",
+  "namespace": "com.smartwarehouse.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "event_type", "type": "string", "default": "PRODUCT_RELEASED"},
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "product_id", "type": "string"},
+    {"name": "zone_id", "type": "string"},
+    {"name": "quantity", "type": "int"},
+    {"name": "order_id", "type": ["null", "string"], "default": null}
+  ]
+}

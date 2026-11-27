@@ -1,0 +1,26 @@
+{
+  "type": "record",
+  "name": "OrderCreated",
+  "namespace": "com.smartwarehouse.events",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "event_type", "type": "string", "default": "ORDER_CREATED"},
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "order_id", "type": "string"},
+    {
+      "name": "items",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "OrderItem",
+          "fields": [
+            {"name": "product_id", "type": "string"},
+            {"name": "quantity", "type": "int"},
+            {"name": "zone_id", "type": ["null", "string"], "default": null}
+          ]
+        }
+      }
+    }
+  ]
+}
